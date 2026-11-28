@@ -6,10 +6,13 @@ const grid = $('grid'), empty = $('empty'), video = $('video'), player = $('play
 
 const NATIVE = !!(window.Capacitor && ((Capacitor.getPlatform && Capacitor.getPlatform() !== 'web') || (Capacitor.isNativePlatform && Capacitor.isNativePlatform())));
 const Lib = NATIVE && Capacitor.Plugins ? Capacitor.Plugins.MediaLibrary : null;
-const VERSION = 'v5';
-let folder = '';
+const VERSION = 'v6';
+let openFolder = null;
+const pref = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
+const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+let view = pref('view', 'grid'), sort = pref('sort', 'new');
 let wakeLock = null;
-let db, items = [], tab = 'all', query = '', current = null, curUrl = null;
+let db, items = [], tab = 'folders', query = '', current = null, curUrl = null;
 let locked = false, saveTimer = null, hideTimer = null;
 
 /* ---------- IndexedDB ---------- */
@@ -90,38 +93,83 @@ $('fileInput').onchange = e => { addFiles([...e.target.files]); e.target.value =
 $('camInput').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
 
 /* ---------- Library UI ---------- */
-function render() {
+const sorters = {
+  new: (a, b) => b.added - a.added,
+  old: (a, b) => a.added - b.added,
+  name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
+  size: (a, b) => b.size - a.size,
+  long: (a, b) => (b.duration || 0) - (a.duration || 0)
+};
+const folderKey = v => v.path ? v.path.slice(0, v.path.lastIndexOf('/')) : 'local';
+const folderName = v => v.folder || (v.path ? 'ইন্টারনাল স্টোরেজ' : 'আমার ভিডিও');
+
+function currentList() {
   let list = items.slice();
+  if (tab === 'folders' && openFolder) list = list.filter(i => folderKey(i) === openFolder);
   if (query) list = list.filter(i => i.name.toLowerCase().includes(query));
-  if (folder) list = list.filter(i => i.folder === folder);
-  if (tab === 'recent') list = list.filter(i => i.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed);
-  else if (tab === 'fav') list = list.filter(i => i.fav).sort((a, b) => b.added - a.added);
-  else list.sort((a, b) => b.added - a.added);
-  grid.innerHTML = '';
-  empty.hidden = list.length > 0;
-  if (!list.length && items.length) { empty.firstElementChild.textContent = 'কোনো ভিডিও পাওয়া যায়নি।'; }
-  else empty.firstElementChild.textContent = 'এখনো কোনো ভিডিও নেই।';
-  for (const v of list) {
-    const pct = v.duration ? Math.min(100, v.position / v.duration * 100) : 0;
-    const el = document.createElement('div'); el.className = 'card'; el.dataset.id = v.id;
-    el.innerHTML = `
-      <div class="thumb">${v.thumb ? `<img alt="" src="${v.thumb}">` : ''}
-        ${v.h ? `<span class="res">${Math.min(v.w, v.h)}p</span>` : ''}<span class="dur">${fmtTime(v.duration)}</span>
-        <div class="prog"><i style="width:${pct}%"></i></div></div>
-      <div class="meta"><div class="info"><div class="name"></div><div class="size">${fmtSize(v.size)}</div></div>
-        <button class="mini fav ${v.fav ? 'on' : ''}" aria-label="প্রিয়">${v.fav ? '♥' : '♡'}</button>
-        ${v.src === 'native' ? '' : '<button class="mini del" aria-label="মুছুন">🗑</button>'}</div>`;
-    el.querySelector('.name').textContent = v.name;
-    el.querySelector('.thumb').onclick = () => openPlayer(v.id);
-    el.querySelector('.fav').onclick = () => toggleFav(v);
-    const delBtn = el.querySelector('.del');
-    if (delBtn) delBtn.onclick = async () => {
-      if (confirm(`"${v.name}" লাইব্রেরি থেকে মুছে ফেলবেন?`)) {
-        await delVideo(v.id); items = items.filter(i => i.id !== v.id); render();
-      }
-    };
-    grid.appendChild(el);
-  }
+  if (tab === 'recent') return list.filter(i => i.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed);
+  if (tab === 'fav') list = list.filter(i => i.fav);
+  return list.sort(sorters[sort] || sorters.new);
+}
+
+function videoCard(v) {
+  const pct = v.duration ? Math.min(100, v.position / v.duration * 100) : 0;
+  const el = document.createElement('div'); el.className = 'card'; el.dataset.id = v.id;
+  el.innerHTML = `
+    <div class="thumb">${v.thumb ? `<img alt="" src="${v.thumb}">` : ''}
+      ${v.h ? `<span class="res">${Math.min(v.w, v.h)}p</span>` : ''}<span class="dur">${fmtTime(v.duration)}</span>
+      <div class="prog"><i style="width:${pct}%"></i></div></div>
+    <div class="meta"><div class="info"><div class="name"></div><div class="size">${fmtSize(v.size)}</div></div>
+      <button class="mini fav ${v.fav ? 'on' : ''}" aria-label="প্রিয়">${v.fav ? '♥' : '♡'}</button>
+      ${v.src === 'native' ? '' : '<button class="mini del" aria-label="মুছুন">🗑</button>'}</div>`;
+  el.querySelector('.name').textContent = v.name;
+  el.querySelector('.thumb').onclick = el.querySelector('.info').onclick = () => openPlayer(v.id);
+  el.querySelector('.fav').onclick = () => toggleFav(v);
+  const delBtn = el.querySelector('.del');
+  if (delBtn) delBtn.onclick = async () => {
+    if (confirm(`"${v.name}" লাইব্রেরি থেকে মুছে ফেলবেন?`)) {
+      await delVideo(v.id); items = items.filter(i => i.id !== v.id); render();
+    }
+  };
+  return el;
+}
+
+function folderCard(f) {
+  const el = document.createElement('button'); el.className = 'card folder'; el.dataset.folder = f.key;
+  el.innerHTML = `
+    <span class="ficon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4.5l2 2.5H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+    <span class="info"><span class="name"></span><span class="size">${f.count}টি ভিডিও • ${fmtSize(f.size)}</span></span>`;
+  el.querySelector('.name').textContent = f.name;
+  el.onclick = () => {
+    openFolder = f.key; query = ''; $('search').value = '';
+    history.pushState({ f: f.key }, ''); render(); scrollTo(0, 0);
+  };
+  return el;
+}
+
+function render() {
+  if (openFolder && !items.some(i => folderKey(i) === openFolder)) openFolder = null;
+  const showFolders = tab === 'folders' && !openFolder && !query;
+  let nodes;
+  if (showFolders) {
+    const map = new Map();
+    for (const v of items) {
+      const key = folderKey(v);
+      const f = map.get(key) || { key, name: folderName(v), count: 0, size: 0, added: 0, duration: 0 };
+      f.count++; f.size += v.size; f.duration += v.duration || 0; f.added = Math.max(f.added, v.added);
+      map.set(key, f);
+    }
+    nodes = [...map.values()].sort(sorters[sort] || sorters.new).map(folderCard);
+  } else nodes = currentList().map(videoCard);
+
+  grid.className = 'grid' + (view === 'list' ? ' list' : '');
+  grid.replaceChildren(...nodes);
+  const inFolder = tab === 'folders' && openFolder;
+  $('upBtn').hidden = !inFolder;
+  $('heading').textContent = inFolder ? folderName(items.find(i => folderKey(i) === openFolder)) : 'ভিডিও লাইব্রেরি';
+  $('viewBtn').textContent = view === 'grid' ? '☰' : '▦';
+  empty.hidden = nodes.length > 0;
+  empty.firstElementChild.textContent = items.length ? 'কোনো ভিডিও পাওয়া যায়নি।' : 'এখনো কোনো ভিডিও নেই।';
 }
 async function toggleFav(v) {
   v.fav = !v.fav; await putMeta(v); render();
@@ -130,9 +178,14 @@ async function toggleFav(v) {
 $('tabs').onclick = e => {
   const b = e.target.closest('.tab'); if (!b) return;
   tab = b.dataset.tab;
+  if (openFolder) { openFolder = null; history.back(); }
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === b));
   render();
 };
+$('viewBtn').onclick = () => { view = view === 'grid' ? 'list' : 'grid'; setPref('view', view); render(); };
+$('sortSel').value = sort;
+$('sortSel').onchange = e => { sort = e.target.value; setPref('sort', sort); render(); };
+$('upBtn').onclick = () => history.back();
 $('search').oninput = e => { query = e.target.value.trim().toLowerCase(); render(); };
 $('themeBtn').onclick = () => {
   const r = document.documentElement, light = r.dataset.theme !== 'light';
@@ -149,10 +202,14 @@ async function openPlayer(id) {
  try {
   const m = items.find(i => i.id === id); if (!m) return;
   if (m.src === 'native' && Lib) {
-    m.lastPlayed = Date.now(); await putMeta(m);
-    const r = await Lib.play({ id: m.id.slice(1), position: m.position || 0 });
-    if (typeof r.position === 'number') m.position = r.position;
-    await putMeta(m); render();
+    // বর্তমান তালিকাটাই প্লেলিস্ট (আগের/পরের ভিডিও)
+    let list = currentList().filter(i => i.src === 'native');
+    if (tab === 'folders' && !openFolder) list = list.filter(i => folderKey(i) === folderKey(m));
+    let at = list.indexOf(m);
+    if (at < 0) { list = [m]; at = 0; }
+    const from = Math.max(0, at - 250); list = list.slice(from, from + 500);
+    await Lib.play({ ids: list.map(i => i.id.slice(1)), names: list.map(i => i.name),
+      sizes: list.map(i => i.size), positions: list.map(i => i.position || 0), index: at - from });
     return;
   }
   let url;
@@ -193,9 +250,12 @@ async function closePlayer(fromPop) {
   curUrl = null; current = null; player.hidden = true; render();
   if (!fromPop) history.back();
 }
-window.addEventListener('popstate', () => closePlayer(true));
+window.addEventListener('popstate', e => {
+  if (!player.hidden) return closePlayer(true);
+  openFolder = e.state?.f || null; render();
+});
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) savePos(); else if (NATIVE && player.hidden) scanDevice(false);
+  if (document.hidden) savePos(); else if (NATIVE && player.hidden) { syncState(); scanDevice(false); }
 });
 $('backBtn').onclick = () => closePlayer(false);
 $('favBtn').onclick = () => current && toggleFav(current);
@@ -287,12 +347,12 @@ async function scanDevice(manual) {
       const id = 'n' + v.id; seen.add(id);
       let m = old.get(id);
       if (!m) { m = { id, src: 'native', thumb: '', lastPlayed: 0, fav: false, position: 0 }; items.push(m); }
-      Object.assign(m, { name: (v.name || '').replace(/\.[^.]+$/, ''), path: v.path, size: v.size,
+      Object.assign(m, { name: (v.name || '').replace(/\.[^.]+$/, ''), path: v.path, size: v.size, w: v.w, h: v.h,
                          duration: v.duration / 1000, added: v.added * 1000, folder: v.folder });
       await putMeta(m);
     }
     for (const id of old.keys()) if (!seen.has(id)) { await delMeta(id); items = items.filter(i => i.id !== id); }
-    fillFolders(); render();
+    render(); await syncState();
     if (manual) toast(`${videos.length}টি ভিডিও পাওয়া গেছে`);
     genThumbs();
   } catch (e) {
@@ -314,15 +374,22 @@ async function genThumbs() {
   thumbBusy = false;
 }
 
-function fillFolders() {
-  const sel = $('folderSel'), counts = {};
-  items.filter(i => i.folder).forEach(i => counts[i.folder] = (counts[i.folder] || 0) + 1);
-  const names = Object.keys(counts).sort((a, b) => a.localeCompare(b));
-  sel.innerHTML = '<option value="">সব ফোল্ডার</option>' + names.map(n => `<option value="${n.replace(/"/g, '&quot;')}">${n} (${counts[n]})</option>`).join('');
-  sel.value = counts[folder] ? folder : ''; folder = sel.value;
-  sel.hidden = names.length < 2;
+/* নেটিভ প্লেয়ারের সেভ করা অবস্থান লাইব্রেরিতে আনা */
+async function syncState() {
+  if (!Lib) return;
+  try {
+    const { states } = await Lib.getState();
+    const map = new Map(states.map(x => ['n' + x.id, x]));
+    let changed = false;
+    for (const m of items) {
+      const x = map.get(m.id);
+      if (!x || (x.played === m.lastPlayed && x.position === m.position)) continue;
+      m.position = x.position; m.lastPlayed = x.played; changed = true; await putMeta(m);
+    }
+    if (changed) render();
+  } catch {}
 }
-$('folderSel').onchange = e => { folder = e.target.value; render(); };
+window.addEventListener('focus', syncState);
 
 /* ---------- Init ---------- */
 (async function init() {
@@ -332,7 +399,7 @@ $('folderSel').onchange = e => { folder = e.target.value; render(); };
   $('ver').textContent = VERSION + ' • ' + (NATIVE ? (Lib ? 'নেটিভ স্ক্যান চালু' : 'নেটিভ প্লাগইন পাওয়া যায়নি') : 'ওয়েব মোড');
   if (NATIVE && !Lib) toast('নেটিভ প্লাগইন লোড হয়নি — native ফোল্ডার ও workflow আপলোড হয়েছে কিনা দেখুন', 6000);
   if (NATIVE && Lib) {
-    fillFolders();
+    syncState();
     $('addLabel').hidden = true; $('refreshBtn').hidden = false;
     $('refreshBtn').onclick = () => scanDevice(true);
     empty.querySelector('.sub').textContent = 'ভিডিও পারমিশন দিন, তারপর রিফ্রেশ চাপুন।';
