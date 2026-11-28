@@ -6,7 +6,7 @@ const grid = $('grid'), empty = $('empty'), video = $('video'), player = $('play
 
 const NATIVE = !!(window.Capacitor && ((Capacitor.getPlatform && Capacitor.getPlatform() !== 'web') || (Capacitor.isNativePlatform && Capacitor.isNativePlatform())));
 const Lib = NATIVE && Capacitor.Plugins ? Capacitor.Plugins.MediaLibrary : null;
-const VERSION = 'v3';
+const VERSION = 'v4';
 let folder = '';
 let wakeLock = null;
 let db, items = [], tab = 'all', query = '', current = null, curUrl = null;
@@ -149,14 +149,14 @@ async function openPlayer(id) {
  try {
   const m = items.find(i => i.id === id); if (!m) return;
   let url;
-  if (m.src === 'native') { url = Capacitor.convertFileSrc(m.path); curUrl = null; }
+  if (m.src === 'native') { url = Capacitor.convertFileSrc(m.path.split('/').map(encodeURIComponent).join('/')); curUrl = null; }
   else {
     const blob = await getBlob(id);
     if (!blob) return toast('ভিডিও ফাইল পাওয়া যায়নি');
     curUrl = URL.createObjectURL(blob); url = curUrl;
   }
   current = m; video.src = url; video.playbackRate = speeds[sIdx];
-  video.onerror = () => toast('এই ভিডিও ফরম্যাট ফোনের প্লেয়ার চালাতে পারছে না', 4000);
+  video.onerror = () => toast(`Error ${video.error?.code}: ${video.error?.message || ''} | ${m.path || m.name}`, 20000);
   $('pTitle').textContent = m.name; $('favBtn').textContent = m.fav ? '♥' : '♡';
   player.hidden = false; setLocked(false);
   history.pushState({ p: 1 }, '');
@@ -180,6 +180,7 @@ async function closePlayer(fromPop) {
   video.pause(); await savePos(); clearInterval(saveTimer);
   if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  video.onerror = null;
   video.removeAttribute('src'); video.load();
   if (curUrl) URL.revokeObjectURL(curUrl);
   curUrl = null; current = null; player.hidden = true; render();
