@@ -4,8 +4,10 @@
 const $ = id => document.getElementById(id);
 const grid = $('grid'), empty = $('empty'), video = $('video'), player = $('player'), ui = $('ui');
 
-const NATIVE = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
-const Lib = NATIVE ? Capacitor.Plugins.MediaLibrary : null;
+const NATIVE = !!(window.Capacitor && ((Capacitor.getPlatform && Capacitor.getPlatform() !== 'web') || (Capacitor.isNativePlatform && Capacitor.isNativePlatform())));
+const Lib = NATIVE && Capacitor.Plugins ? Capacitor.Plugins.MediaLibrary : null;
+const VERSION = 'v3';
+let folder = '';
 let wakeLock = null;
 let db, items = [], tab = 'all', query = '', current = null, curUrl = null;
 let locked = false, saveTimer = null, hideTimer = null;
@@ -91,6 +93,7 @@ $('camInput').onchange = e => { addFiles([...e.target.files]); e.target.value = 
 function render() {
   let list = items.slice();
   if (query) list = list.filter(i => i.name.toLowerCase().includes(query));
+  if (folder) list = list.filter(i => i.folder === folder);
   if (tab === 'recent') list = list.filter(i => i.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed);
   else if (tab === 'fav') list = list.filter(i => i.fav).sort((a, b) => b.added - a.added);
   else list.sort((a, b) => b.added - a.added);
@@ -103,7 +106,7 @@ function render() {
     const el = document.createElement('div'); el.className = 'card'; el.dataset.id = v.id;
     el.innerHTML = `
       <div class="thumb">${v.thumb ? `<img alt="" src="${v.thumb}">` : ''}
-        <span class="dur">${fmtTime(v.duration)}</span>
+        ${v.h ? `<span class="res">${Math.min(v.w, v.h)}p</span>` : ''}<span class="dur">${fmtTime(v.duration)}</span>
         <div class="prog"><i style="width:${pct}%"></i></div></div>
       <div class="meta"><div class="info"><div class="name"></div><div class="size">${fmtSize(v.size)}</div></div>
         <button class="mini fav ${v.fav ? 'on' : ''}" aria-label="প্রিয়">${v.fav ? '♥' : '♡'}</button>
@@ -143,6 +146,7 @@ const speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]; let sIdx = 2;
 const fits = [['contain', 'ফিট'], ['cover', 'জুম'], ['fill', 'স্ট্রেচ']]; let fIdx = 0;
 
 async function openPlayer(id) {
+ try {
   const m = items.find(i => i.id === id); if (!m) return;
   let url;
   if (m.src === 'native') { url = Capacitor.convertFileSrc(m.path); curUrl = null; }
@@ -163,6 +167,7 @@ async function openPlayer(id) {
   m.lastPlayed = Date.now(); putMeta(m);
   saveTimer = setInterval(savePos, 2000);
   showUI();
+ } catch (err) { toast('ভিডিও খোলা যায়নি: ' + (err && err.message || err), 5000); }
 }
 async function savePos() {
   if (!current || !isFinite(video.duration)) return;
@@ -279,7 +284,7 @@ async function scanDevice(manual) {
       await putMeta(m);
     }
     for (const id of old.keys()) if (!seen.has(id)) { await delMeta(id); items = items.filter(i => i.id !== id); }
-    render();
+    fillFolders(); render();
     if (manual) toast(`${videos.length}টি ভিডিও পাওয়া গেছে`);
     genThumbs();
   } catch (e) {
@@ -301,21 +306,36 @@ async function genThumbs() {
   thumbBusy = false;
 }
 
+function fillFolders() {
+  const sel = $('folderSel'), counts = {};
+  items.filter(i => i.folder).forEach(i => counts[i.folder] = (counts[i.folder] || 0) + 1);
+  const names = Object.keys(counts).sort((a, b) => a.localeCompare(b));
+  sel.innerHTML = '<option value="">সব ফোল্ডার</option>' + names.map(n => `<option value="${n.replace(/"/g, '&quot;')}">${n} (${counts[n]})</option>`).join('');
+  sel.value = counts[folder] ? folder : ''; folder = sel.value;
+  sel.hidden = names.length < 2;
+}
+$('folderSel').onchange = e => { folder = e.target.value; render(); };
+
 /* ---------- Init ---------- */
 (async function init() {
   db = await openDB();
   items = await getAllMeta();
   render();
-  if (NATIVE) {
+  $('ver').textContent = VERSION + ' • ' + (NATIVE ? (Lib ? 'নেটিভ স্ক্যান চালু' : 'নেটিভ প্লাগইন পাওয়া যায়নি') : 'ওয়েব মোড');
+  if (NATIVE && !Lib) toast('নেটিভ প্লাগইন লোড হয়নি — native ফোল্ডার ও workflow আপলোড হয়েছে কিনা দেখুন', 6000);
+  if (NATIVE && Lib) {
+    fillFolders();
     $('addLabel').hidden = true; $('refreshBtn').hidden = false;
     $('refreshBtn').onclick = () => scanDevice(true);
     empty.querySelector('.sub').textContent = 'ভিডিও পারমিশন দিন, তারপর রিফ্রেশ চাপুন।';
     scanDevice(false);
   }
   if (navigator.storage?.persist) navigator.storage.persist();
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  if (NATIVE && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister()));
+    caches.keys().then(ks => ks.forEach(k => caches.delete(k)));
+  } else if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 })();
 })();
-
