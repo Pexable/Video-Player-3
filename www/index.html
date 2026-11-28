@@ -12,17 +12,26 @@
 <body>
 
 <header class="top">
-  <h1>ভিডিও লাইব্রেরি<small id="ver"></small></h1>
+  <button id="upBtn" class="icon-btn" aria-label="ফিরে যান" hidden>←</button>
+  <h1><span id="heading">ভিডিও লাইব্রেরি</span><small id="ver"></small></h1>
+  <button id="viewBtn" class="icon-btn" aria-label="গ্রিড বা লিস্ট ভিউ">☰</button>
   <button id="themeBtn" class="icon-btn" aria-label="থিম পরিবর্তন">◐</button>
 </header>
 
 <div class="search-wrap">
   <input id="search" type="search" placeholder="ভিডিও খুঁজুন…" autocomplete="off">
-  <select id="folderSel" hidden></select>
+  <select id="sortSel" aria-label="সাজানো">
+    <option value="new">নতুন আগে</option>
+    <option value="old">পুরোনো আগে</option>
+    <option value="name">নাম অনুযায়ী</option>
+    <option value="size">বড় সাইজ আগে</option>
+    <option value="long">লম্বা ভিডিও আগে</option>
+  </select>
 </div>
 
 <nav class="tabs" id="tabs">
-  <button class="tab active" data-tab="all">সব ভিডিও</button>
+  <button class="tab active" data-tab="folders">ফোল্ডার</button>
+  <button class="tab" data-tab="all">সব ভিডিও</button>
   <button class="tab" data-tab="recent">সাম্প্রতিক</button>
   <button class="tab" data-tab="fav">প্রিয়</button>
 </nav>
