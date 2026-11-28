@@ -28,6 +28,7 @@ jobs:
 
       - name: Add native media plugin
         run: |
+          test -f native/MediaLibraryPlugin.java && test -f native/MainActivity.java || (echo 'ERROR native files missing' && exit 1)
           cp native/MediaLibraryPlugin.java native/MainActivity.java android/app/src/main/java/com/example/offlinevideoplayer/
 
       - name: Add permissions
