@@ -12,6 +12,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.media.audiofx.Equalizer;
@@ -72,9 +74,9 @@ public class PlayerActivity extends Activity {
     private long[] sizes, startPositions;
 
     private FrameLayout controls;
-    private TextView title, timeNow, timeLeft, hint, unlockButton, audioLabel;
+    private TextView title, timeNow, timeLeft, hint, audioLabel;
     private SeekBar seekBar;
-    private Icon playIcon;
+    private Icon playIcon, unlockButton;
 
     private boolean locked, audioOnly, seeking, longPressed;
     private long abStart = -1, abEnd = -1;
@@ -366,9 +368,8 @@ public class PlayerActivity extends Activity {
 
         seekBar = new SeekBar(this);
         seekBar.setMax(1000);
-        seekBar.getProgressDrawable().setTint(ACCENT);
-        seekBar.getThumb().setTint(ACCENT);
-        seekBar.setPadding(dp(16), dp(10), dp(16), dp(10));
+        styleSeekBar(seekBar);
+        seekBar.setPadding(dp(16), dp(12), dp(16), dp(12));
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
@@ -392,21 +393,12 @@ public class PlayerActivity extends Activity {
         });
         bottom.addView(seekBar, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout main = new LinearLayout(this);
-        button(main, Icon.PREVIOUS, "আগের ভিডিও", v -> go(-1));
-        button(main, Icon.REWIND, "১০ সেকেন্ড পিছনে", v -> skip(-10000));
-        playIcon = button(main, Icon.PLAY, "চালান বা থামান", v -> togglePlay());
-        button(main, Icon.FORWARD, "১০ সেকেন্ড সামনে", v -> skip(10000));
-        button(main, Icon.NEXT, "পরের ভিডিও", v -> go(1));
-        bottom.addView(main);
-
-        LinearLayout extra = new LinearLayout(this);
-        button(extra, Icon.SUBTITLE, "সাবটাইটেল", v -> chooseTrack(C.TRACK_TYPE_TEXT, "সাবটাইটেল"));
-        button(extra, Icon.AUDIO, "অডিও ট্র্যাক", v -> chooseTrack(C.TRACK_TYPE_AUDIO, "অডিও ট্র্যাক"));
-        button(extra, Icon.ROTATE, "স্ক্রিন ঘোরান", v -> rotate());
-        button(extra, Icon.ASPECT, "ফিট বা জুম", v -> changeResize());
-        button(extra, Icon.MORE, "আরো", v -> showMenu());
-        bottom.addView(extra);
+        LinearLayout row = new LinearLayout(this);
+        button(row, Icon.ROTATE, "স্ক্রিন ঘোরান", v -> rotate());
+        playIcon = button(row, Icon.PLAY, "চালান বা থামান", v -> togglePlay());
+        button(row, Icon.ASPECT, "ফিট বা জুম", v -> changeResize());
+        button(row, Icon.MORE, "আরো", v -> showMenu());
+        bottom.addView(row);
         controls.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         root.addView(controls, new FrameLayout.LayoutParams(-1, -1));
 
@@ -417,18 +409,53 @@ public class PlayerActivity extends Activity {
         hint.setVisibility(View.GONE);
         root.addView(hint, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
-        unlockButton = text(16);
-        unlockButton.setText("আনলক করুন");
-        unlockButton.setBackground(pill(0xCC222222));
-        unlockButton.setPadding(dp(24), dp(14), dp(24), dp(14));
+        unlockButton = new Icon(this, Icon.LOCK);
+        unlockButton.setContentDescription("আনলক");
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(0x99000000);
+        unlockButton.setBackground(circle);
         unlockButton.setVisibility(View.GONE);
         unlockButton.setOnClickListener(v -> setLocked(false));
         FrameLayout.LayoutParams unlockParams =
-                new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        unlockParams.bottomMargin = dp(48);
+                new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP | Gravity.END);
+        unlockParams.topMargin = dp(32);
+        unlockParams.rightMargin = dp(32);
         root.addView(unlockButton, unlockParams);
 
         setContentView(root);
+    }
+
+    private void styleSeekBar(SeekBar bar) {
+        GradientDrawable track = line(0x55FFFFFF);
+        ClipDrawable buffered = new ClipDrawable(line(0x00FFFFFF), Gravity.START, ClipDrawable.HORIZONTAL);
+        ClipDrawable played = new ClipDrawable(line(ACCENT), Gravity.START, ClipDrawable.HORIZONTAL);
+        LayerDrawable layers = new LayerDrawable(new android.graphics.drawable.Drawable[]{track, buffered, played});
+        layers.setId(0, android.R.id.background);
+        layers.setId(1, android.R.id.secondaryProgress);
+        layers.setId(2, android.R.id.progress);
+        for (int i = 0; i < 3; i++) {
+            layers.setLayerHeight(i, dp(3));
+            layers.setLayerGravity(i, Gravity.CENTER_VERTICAL | Gravity.FILL_HORIZONTAL);
+        }
+        bar.setProgressDrawable(layers);
+
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(ACCENT);
+        thumb.setSize(dp(14), dp(14));
+        bar.setThumb(thumb);
+        bar.setThumbOffset(dp(7));
+        bar.setSplitTrack(false);
+        bar.setBackground(null);
+    }
+
+    private GradientDrawable line(int color) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(2));
+        d.setSize(-1, dp(3));
+        return d;
     }
 
     private void showControls() {
@@ -650,21 +677,26 @@ public class PlayerActivity extends Activity {
     private void showMenu() {
         String ab = abStart < 0 ? "A-B রিপিট: শুরু (A) ঠিক করুন"
                 : abEnd < 0 ? "A-B রিপিট: শেষ (B) ঠিক করুন" : "A-B রিপিট বন্ধ করুন";
-        String[] items = {"স্ক্রিন লক", "স্লিপ টাইমার", "প্লেব্যাক স্পিড", "নির্দিষ্ট সময়ে যান",
-                "ইকুয়ালাইজার", audioOnly ? "ভিডিও মোডে ফিরুন" : "অডিও হিসেবে চালান", "পপ-আপ প্লেয়ার",
+        String[] items = {"আগের ভিডিও", "পরের ভিডিও", "সাবটাইটেল", "অডিও ট্র্যাক", "স্ক্রিন লক",
+                "স্লিপ টাইমার", "প্লেব্যাক স্পিড", "নির্দিষ্ট সময়ে যান", "ইকুয়ালাইজার",
+                audioOnly ? "ভিডিও মোডে ফিরুন" : "অডিও হিসেবে চালান", "পপ-আপ প্লেয়ার",
                 "রিপিট মোড", "বুকমার্ক", ab, "ভিডিওর তথ্য"};
         list("আরো অপশন", items, -1, i -> {
             switch (i) {
-                case 0: setLocked(true); break;
-                case 1: sleepTimer(); break;
-                case 2: speed(); break;
-                case 3: jump(); break;
-                case 4: equalizer(); break;
-                case 5: toggleAudioOnly(); break;
-                case 6: popup(); break;
-                case 7: repeat(); break;
-                case 8: bookmarks(); break;
-                case 9: abRepeat(); break;
+                case 0: go(-1); break;
+                case 1: go(1); break;
+                case 2: chooseTrack(C.TRACK_TYPE_TEXT, "সাবটাইটেল"); break;
+                case 3: chooseTrack(C.TRACK_TYPE_AUDIO, "অডিও ট্র্যাক"); break;
+                case 4: setLocked(true); break;
+                case 5: sleepTimer(); break;
+                case 6: speed(); break;
+                case 7: jump(); break;
+                case 8: equalizer(); break;
+                case 9: toggleAudioOnly(); break;
+                case 10: popup(); break;
+                case 11: repeat(); break;
+                case 12: bookmarks(); break;
+                case 13: abRepeat(); break;
                 default: info(); break;
             }
         });
