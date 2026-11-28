@@ -6,7 +6,7 @@ const grid = $('grid'), empty = $('empty'), video = $('video'), player = $('play
 
 const NATIVE = !!(window.Capacitor && ((Capacitor.getPlatform && Capacitor.getPlatform() !== 'web') || (Capacitor.isNativePlatform && Capacitor.isNativePlatform())));
 const Lib = NATIVE && Capacitor.Plugins ? Capacitor.Plugins.MediaLibrary : null;
-const VERSION = 'v4';
+const VERSION = 'v5';
 let folder = '';
 let wakeLock = null;
 let db, items = [], tab = 'all', query = '', current = null, curUrl = null;
@@ -148,6 +148,13 @@ const fits = [['contain', 'ফিট'], ['cover', 'জুম'], ['fill', 'স্
 async function openPlayer(id) {
  try {
   const m = items.find(i => i.id === id); if (!m) return;
+  if (m.src === 'native' && Lib) {
+    m.lastPlayed = Date.now(); await putMeta(m);
+    const r = await Lib.play({ id: m.id.slice(1), position: m.position || 0 });
+    if (typeof r.position === 'number') m.position = r.position;
+    await putMeta(m); render();
+    return;
+  }
   let url;
   if (m.src === 'native') { url = Capacitor.convertFileSrc(m.path.split('/').map(encodeURIComponent).join('/')); curUrl = null; }
   else {
