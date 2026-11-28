@@ -38,7 +38,7 @@ jobs:
       - name: Add native player
         run: |
           sed -i "/^dependencies {/a\    implementation 'androidx.media3:media3-exoplayer:1.5.1'\n    implementation 'androidx.media3:media3-ui:1.5.1'" android/app/build.gradle
-          sed -i 's#</application>#    <activity android:name=".PlayerActivity" android:exported="false" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:screenOrientation="fullSensor" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />\n    </application>#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#</application>#    <activity android:name=".PlayerActivity" android:exported="false" android:supportsPictureInPicture="true" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:screenOrientation="fullSensor" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />\n    </application>#' android/app/src/main/AndroidManifest.xml
           grep -q media3-exoplayer android/app/build.gradle
           grep -q PlayerActivity android/app/src/main/AndroidManifest.xml
 
