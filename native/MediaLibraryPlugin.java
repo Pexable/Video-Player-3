@@ -59,7 +59,9 @@ public class MediaLibraryPlugin extends Plugin {
             MediaStore.Video.Media.DURATION,
             MediaStore.Video.Media.DATE_ADDED,
             MediaStore.Video.Media.DATA,
-            MediaStore.Video.Media.BUCKET_DISPLAY_NAME
+            MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Video.Media.WIDTH,
+            MediaStore.Video.Media.HEIGHT
         };
         try (Cursor c = getContext().getContentResolver().query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI, proj, null, null,
@@ -76,6 +78,8 @@ public class MediaLibraryPlugin extends Plugin {
                     o.put("added", c.getLong(4));
                     o.put("path", path);
                     o.put("folder", c.getString(6));
+                    o.put("w", (long) c.getInt(7));
+                    o.put("h", (long) c.getInt(8));
                     arr.put(o);
                 }
             }
