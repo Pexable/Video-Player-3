@@ -1,6 +1,7 @@
 package com.example.offlinevideoplayer;
 
 import android.Manifest;
+import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
@@ -10,12 +11,15 @@ import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Size;
 
+import androidx.activity.result.ActivityResult;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -59,9 +63,7 @@ public class MediaLibraryPlugin extends Plugin {
             MediaStore.Video.Media.DURATION,
             MediaStore.Video.Media.DATE_ADDED,
             MediaStore.Video.Media.DATA,
-            MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Video.Media.WIDTH,
-            MediaStore.Video.Media.HEIGHT
+            MediaStore.Video.Media.BUCKET_DISPLAY_NAME
         };
         try (Cursor c = getContext().getContentResolver().query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI, proj, null, null,
@@ -78,8 +80,6 @@ public class MediaLibraryPlugin extends Plugin {
                     o.put("added", c.getLong(4));
                     o.put("path", path);
                     o.put("folder", c.getString(6));
-                    o.put("w", (long) c.getInt(7));
-                    o.put("h", (long) c.getInt(8));
                     arr.put(o);
                 }
             }
@@ -90,6 +90,29 @@ public class MediaLibraryPlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("videos", arr);
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void play(PluginCall call) {
+        try {
+            Uri uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    Long.parseLong(call.getString("id")));
+            Intent intent = new Intent(getContext(), PlayerActivity.class);
+            intent.putExtra("uri", uri.toString());
+            intent.putExtra("position", (long) (call.getDouble("position", 0.0) * 1000));
+            startActivityForResult(call, intent, "playResult");
+        } catch (Exception e) {
+            call.reject(String.valueOf(e.getMessage()));
+        }
+    }
+
+    @ActivityCallback
+    private void playResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject r = new JSObject();
+        Intent data = result.getData();
+        if (data != null) r.put("position", data.getLongExtra("position", 0) / 1000.0);
+        call.resolve(r);
     }
 
     @PluginMethod
