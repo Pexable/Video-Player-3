@@ -1,0 +1,320 @@
+/* অফলাইন ভিডিও প্লেয়ার — IndexedDB লাইব্রেরি + প্লেয়ার */
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const grid = $('grid'), empty = $('empty'), video = $('video'), player = $('player'), ui = $('ui');
+
+const NATIVE = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
+const Lib = NATIVE ? Capacitor.Plugins.MediaLibrary : null;
+let wakeLock = null;
+let db, items = [], tab = 'all', query = '', current = null, curUrl = null;
+let locked = false, saveTimer = null, hideTimer = null;
+
+/* ---------- IndexedDB ---------- */
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('offlinePlayerDB', 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore('meta', { keyPath: 'id' });
+      r.result.createObjectStore('blobs');
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+const req = rq => new Promise((res, rej) => { rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error); });
+const store = (n, m = 'readonly') => db.transaction(n, m).objectStore(n);
+const getAllMeta = () => req(store('meta').getAll());
+const putMeta = m => req(store('meta', 'readwrite').put(m));
+const getBlob = id => req(store('blobs').get(id));
+const putBlob = (id, b) => req(store('blobs', 'readwrite').put(b, id));
+const delMeta = id => req(store('meta', 'readwrite').delete(id));
+async function delVideo(id) {
+  await req(store('meta', 'readwrite').delete(id));
+  await req(store('blobs', 'readwrite').delete(id));
+}
+
+/* ---------- Helpers ---------- */
+function toast(msg, ms = 2400) {
+  const t = $('toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, ms);
+}
+const fmtTime = s => {
+  if (!isFinite(s)) return '0:00';
+  s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
+};
+const fmtSize = b => b > 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : (b / 1048576).toFixed(1) + ' MB';
+
+/* ---------- Add videos ---------- */
+function probe(file) {
+  return new Promise(resolve => {
+    const v = document.createElement('video'), url = URL.createObjectURL(file);
+    v.muted = true; v.preload = 'metadata'; v.playsInline = true; v.src = url;
+    const done = (duration, thumb) => { URL.revokeObjectURL(url); resolve({ duration, thumb }); };
+    let dur = 0;
+    v.onloadedmetadata = () => { dur = v.duration || 0; v.currentTime = Math.min(1, dur / 4 || 0); };
+    v.onseeked = () => {
+      try {
+        const c = document.createElement('canvas'), w = 320;
+        c.width = w; c.height = Math.round(w * (v.videoHeight || 9) / (v.videoWidth || 16));
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        done(dur, c.toDataURL('image/jpeg', .7));
+      } catch { done(dur, ''); }
+    };
+    v.onerror = () => done(0, '');
+    setTimeout(() => done(dur, ''), 12000);
+  });
+}
+async function addFiles(files) {
+  let added = 0;
+  for (const f of files) {
+    if (!f.type.startsWith('video/') && !/\.(mp4|mkv|webm|3gp|mov|avi)$/i.test(f.name)) continue;
+    const id = `${f.name}_${f.size}_${f.lastModified}`;
+    if (items.some(i => i.id === id)) continue;
+    toast(`যোগ হচ্ছে: ${f.name}`, 8000);
+    const { duration, thumb } = await probe(f);
+    try {
+      await putBlob(id, f);
+      const m = { id, name: f.name.replace(/\.[^.]+$/, ''), size: f.size, type: f.type, duration, thumb,
+                  added: Date.now(), lastPlayed: 0, fav: false, position: 0 };
+      await putMeta(m); items.push(m); added++;
+    } catch { toast('স্টোরেজ ভরে গেছে বা সংরক্ষণ করা যায়নি'); }
+  }
+  render();
+  if (added) toast(`${added}টি ভিডিও যোগ হয়েছে`);
+}
+$('fileInput').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+$('camInput').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+
+/* ---------- Library UI ---------- */
+function render() {
+  let list = items.slice();
+  if (query) list = list.filter(i => i.name.toLowerCase().includes(query));
+  if (tab === 'recent') list = list.filter(i => i.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed);
+  else if (tab === 'fav') list = list.filter(i => i.fav).sort((a, b) => b.added - a.added);
+  else list.sort((a, b) => b.added - a.added);
+  grid.innerHTML = '';
+  empty.hidden = list.length > 0;
+  if (!list.length && items.length) { empty.firstElementChild.textContent = 'কোনো ভিডিও পাওয়া যায়নি।'; }
+  else empty.firstElementChild.textContent = 'এখনো কোনো ভিডিও নেই।';
+  for (const v of list) {
+    const pct = v.duration ? Math.min(100, v.position / v.duration * 100) : 0;
+    const el = document.createElement('div'); el.className = 'card'; el.dataset.id = v.id;
+    el.innerHTML = `
+      <div class="thumb">${v.thumb ? `<img alt="" src="${v.thumb}">` : ''}
+        <span class="dur">${fmtTime(v.duration)}</span>
+        <div class="prog"><i style="width:${pct}%"></i></div></div>
+      <div class="meta"><div class="info"><div class="name"></div><div class="size">${fmtSize(v.size)}</div></div>
+        <button class="mini fav ${v.fav ? 'on' : ''}" aria-label="প্রিয়">${v.fav ? '♥' : '♡'}</button>
+        ${v.src === 'native' ? '' : '<button class="mini del" aria-label="মুছুন">🗑</button>'}</div>`;
+    el.querySelector('.name').textContent = v.name;
+    el.querySelector('.thumb').onclick = () => openPlayer(v.id);
+    el.querySelector('.fav').onclick = () => toggleFav(v);
+    const delBtn = el.querySelector('.del');
+    if (delBtn) delBtn.onclick = async () => {
+      if (confirm(`"${v.name}" লাইব্রেরি থেকে মুছে ফেলবেন?`)) {
+        await delVideo(v.id); items = items.filter(i => i.id !== v.id); render();
+      }
+    };
+    grid.appendChild(el);
+  }
+}
+async function toggleFav(v) {
+  v.fav = !v.fav; await putMeta(v); render();
+  if (current === v) $('favBtn').textContent = v.fav ? '♥' : '♡';
+}
+$('tabs').onclick = e => {
+  const b = e.target.closest('.tab'); if (!b) return;
+  tab = b.dataset.tab;
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === b));
+  render();
+};
+$('search').oninput = e => { query = e.target.value.trim().toLowerCase(); render(); };
+$('themeBtn').onclick = () => {
+  const r = document.documentElement, light = r.dataset.theme !== 'light';
+  r.dataset.theme = light ? 'light' : 'dark';
+  try { localStorage.setItem('theme', r.dataset.theme); } catch {}
+};
+try { document.documentElement.dataset.theme = localStorage.getItem('theme') || 'dark'; } catch {}
+
+/* ---------- Player ---------- */
+const speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]; let sIdx = 2;
+const fits = [['contain', 'ফিট'], ['cover', 'জুম'], ['fill', 'স্ট্রেচ']]; let fIdx = 0;
+
+async function openPlayer(id) {
+  const m = items.find(i => i.id === id); if (!m) return;
+  let url;
+  if (m.src === 'native') { url = Capacitor.convertFileSrc(m.path); curUrl = null; }
+  else {
+    const blob = await getBlob(id);
+    if (!blob) return toast('ভিডিও ফাইল পাওয়া যায়নি');
+    curUrl = URL.createObjectURL(blob); url = curUrl;
+  }
+  current = m; video.src = url; video.playbackRate = speeds[sIdx];
+  video.onerror = () => toast('এই ভিডিও ফরম্যাট ফোনের প্লেয়ার চালাতে পারছে না', 4000);
+  $('pTitle').textContent = m.name; $('favBtn').textContent = m.fav ? '♥' : '♡';
+  player.hidden = false; setLocked(false);
+  history.pushState({ p: 1 }, '');
+  video.onloadedmetadata = () => {
+    if (m.position > 2 && m.position < video.duration - 3) video.currentTime = m.position;
+    video.play().catch(() => {});
+  };
+  m.lastPlayed = Date.now(); putMeta(m);
+  saveTimer = setInterval(savePos, 2000);
+  showUI();
+}
+async function savePos() {
+  if (!current || !isFinite(video.duration)) return;
+  current.position = video.ended ? 0 : video.currentTime;
+  current.duration = video.duration || current.duration;
+  await putMeta(current);
+}
+async function closePlayer(fromPop) {
+  if (player.hidden) return;
+  video.pause(); await savePos(); clearInterval(saveTimer);
+  if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  video.removeAttribute('src'); video.load();
+  if (curUrl) URL.revokeObjectURL(curUrl);
+  curUrl = null; current = null; player.hidden = true; render();
+  if (!fromPop) history.back();
+}
+window.addEventListener('popstate', () => closePlayer(true));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) savePos(); else if (NATIVE && player.hidden) scanDevice(false);
+});
+$('backBtn').onclick = () => closePlayer(false);
+$('favBtn').onclick = () => current && toggleFav(current);
+
+function showUI() {
+  if (locked) return;
+  ui.classList.remove('hide'); clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => { if (!video.paused) ui.classList.add('hide'); }, 3500);
+}
+function setLocked(v) {
+  locked = v; $('unlockBtn').hidden = !v;
+  ui.classList.toggle('hide', v);
+  $('lockBtn').textContent = v ? '🔒' : '🔓';
+  if (!v) showUI();
+}
+$('lockBtn').onclick = () => setLocked(true);
+$('unlockBtn').onclick = () => setLocked(false);
+
+/* গেস্চার: একবার ট্যাপ = কন্ট্রোল, ডাবল ট্যাপ = ±১০ সেকেন্ড, মাঝখানে ডাবল ট্যাপ = প্লে/পজ */
+let lastTap = 0, lastSide = '', tapTimer = null;
+$('gesture').addEventListener('click', e => {
+  if (locked) { $('unlockBtn').hidden = false; return; }
+  const x = e.clientX / window.innerWidth, side = x < .35 ? 'L' : x > .65 ? 'R' : 'C', now = Date.now();
+  if (now - lastTap < 320 && side === lastSide) {
+    clearTimeout(tapTimer); lastTap = 0;
+    if (side === 'C') video.paused ? video.play() : video.pause();
+    else { skip(side === 'R' ? 10 : -10); flash(side); }
+  } else {
+    lastTap = now; lastSide = side; clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => ui.classList.contains('hide') ? showUI() : ui.classList.add('hide'), 320);
+  }
+});
+function skip(s) { video.currentTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + s)); }
+function flash(side) {
+  const el = $(side === 'L' ? 'ripL' : 'ripR'); el.classList.add('show');
+  clearTimeout(el.t); el.t = setTimeout(() => el.classList.remove('show'), 450);
+}
+
+$('playBtn').onclick = () => { video.paused ? video.play() : video.pause(); showUI(); };
+video.addEventListener('play', () => { navigator.wakeLock?.request('screen').then(l => wakeLock = l).catch(() => {}); $('playBtn').textContent = '❚❚'; showUI(); });
+video.addEventListener('pause', () => { try { wakeLock?.release(); } catch {} wakeLock = null; $('playBtn').textContent = '▶'; ui.classList.remove('hide'); savePos(); });
+video.addEventListener('ended', () => { ui.classList.remove('hide'); });
+video.addEventListener('timeupdate', () => {
+  if (!seeking) $('seek').value = video.duration ? video.currentTime / video.duration * 1000 : 0;
+  $('tCur').textContent = fmtTime(video.currentTime);
+});
+video.addEventListener('durationchange', () => $('tDur').textContent = fmtTime(video.duration));
+let seeking = false;
+$('seek').addEventListener('input', e => { seeking = true; $('tCur').textContent = fmtTime(e.target.value / 1000 * video.duration); });
+$('seek').addEventListener('change', e => { video.currentTime = e.target.value / 1000 * video.duration; seeking = false; showUI(); });
+
+$('speedBtn').onclick = () => {
+  sIdx = (sIdx + 1) % speeds.length; video.playbackRate = speeds[sIdx];
+  $('speedBtn').textContent = speeds[sIdx] + 'x'; showUI();
+};
+$('fitBtn').onclick = () => {
+  fIdx = (fIdx + 1) % fits.length; video.style.objectFit = fits[fIdx][0];
+  $('fitBtn').textContent = fits[fIdx][1]; showUI();
+};
+$('pipBtn').onclick = async () => {
+  try {
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else if (document.pictureInPictureEnabled) await video.requestPictureInPicture();
+    else toast('এই ডিভাইসে PiP সাপোর্ট নেই');
+  } catch { toast('এই ডিভাইসে PiP সাপোর্ট নেই'); }
+};
+$('fsBtn').onclick = async () => {
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen(); screen.orientation?.unlock?.();
+    } else {
+      await player.requestFullscreen();
+      screen.orientation?.lock?.('landscape').catch(() => {});
+    }
+  } catch { toast('প্লেয়ার ইতিমধ্যে পুরো স্ক্রিনে চলছে'); }
+  showUI();
+};
+
+/* ---------- নেটিভ স্ক্যান (VLC/MX Player-এর মতো) ---------- */
+let scanning = false, thumbBusy = false;
+async function scanDevice(manual) {
+  if (!NATIVE || scanning) return;
+  scanning = true; $('refreshBtn').textContent = '⟳ স্ক্যান হচ্ছে…';
+  try {
+    const { videos } = await Lib.scan();
+    const old = new Map(items.filter(i => i.src === 'native').map(i => [i.id, i]));
+    const seen = new Set();
+    for (const v of videos) {
+      const id = 'n' + v.id; seen.add(id);
+      let m = old.get(id);
+      if (!m) { m = { id, src: 'native', thumb: '', lastPlayed: 0, fav: false, position: 0 }; items.push(m); }
+      Object.assign(m, { name: (v.name || '').replace(/\.[^.]+$/, ''), path: v.path, size: v.size,
+                         duration: v.duration / 1000, added: v.added * 1000, folder: v.folder });
+      await putMeta(m);
+    }
+    for (const id of old.keys()) if (!seen.has(id)) { await delMeta(id); items = items.filter(i => i.id !== id); }
+    render();
+    if (manual) toast(`${videos.length}টি ভিডিও পাওয়া গেছে`);
+    genThumbs();
+  } catch (e) {
+    toast('ভিডিও স্ক্যান করা যায়নি — ভিডিও পারমিশন দিন', 4000);
+  }
+  scanning = false; $('refreshBtn').textContent = '⟳ রিফ্রেশ';
+}
+async function genThumbs() {
+  if (!NATIVE || thumbBusy) return; thumbBusy = true;
+  for (const m of items.filter(i => i.src === 'native' && !i.thumb)) {
+    try {
+      const r = await Lib.thumbnail({ id: m.id.slice(1), path: m.path });
+      if (!r.data) continue;
+      m.thumb = r.data; await putMeta(m);
+      const box = grid.querySelector(`[data-id="${m.id}"] .thumb`);
+      if (box && !box.querySelector('img')) box.insertAdjacentHTML('afterbegin', `<img alt="" src="${m.thumb}">`);
+    } catch {}
+  }
+  thumbBusy = false;
+}
+
+/* ---------- Init ---------- */
+(async function init() {
+  db = await openDB();
+  items = await getAllMeta();
+  render();
+  if (NATIVE) {
+    $('addLabel').hidden = true; $('refreshBtn').hidden = false;
+    $('refreshBtn').onclick = () => scanDevice(true);
+    empty.querySelector('.sub').textContent = 'ভিডিও পারমিশন দিন, তারপর রিফ্রেশ চাপুন।';
+    scanDevice(false);
+  }
+  if (navigator.storage?.persist) navigator.storage.persist();
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+})();
+})();
