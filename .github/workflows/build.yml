@@ -1,4 +1,4 @@
-name: Build APK
+name: Build Android APK
 
 on:
   push:
@@ -28,12 +28,19 @@ jobs:
 
       - name: Add native media plugin
         run: |
-          test -f native/MediaLibraryPlugin.java && test -f native/MainActivity.java || (echo 'ERROR native files missing' && exit 1)
-          cp native/MediaLibraryPlugin.java native/MainActivity.java android/app/src/main/java/com/example/offlinevideoplayer/
+          test -f native/MediaLibraryPlugin.java && test -f native/MainActivity.java && test -f native/PlayerActivity.java || (echo 'ERROR native files missing' && exit 1)
+          cp native/MediaLibraryPlugin.java native/MainActivity.java native/PlayerActivity.java android/app/src/main/java/com/example/offlinevideoplayer/
 
       - name: Add permissions
         run: |
           sed -i 's#<application#<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application#' android/app/src/main/AndroidManifest.xml
+
+      - name: Add native player
+        run: |
+          sed -i "/^dependencies {/a\    implementation 'androidx.media3:media3-exoplayer:1.5.1'\n    implementation 'androidx.media3:media3-ui:1.5.1'" android/app/build.gradle
+          sed -i 's#</application>#    <activity android:name=".PlayerActivity" android:exported="false" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" android:screenOrientation="fullSensor" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />\n    </application>#' android/app/src/main/AndroidManifest.xml
+          grep -q media3-exoplayer android/app/build.gradle
+          grep -q PlayerActivity android/app/src/main/AndroidManifest.xml
 
       - name: Sync web assets
         run: npx cap sync android
